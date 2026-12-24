@@ -2,7 +2,7 @@ import { getRequestHeaders, saveSettings, saveSettingsDebounced, eventSource, ev
 import { power_user, getThemeObject } from '../../../power-user.js';
 import { getContext } from '../../../extensions.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from '../../../popup.js';
-import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.8';
+import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.9';
 
 const REOPEN_KEY = 'theme-manager:reopen:v1';
 let opened = false;
@@ -353,8 +353,7 @@ async function openManager(initialQuery = '') {
     const fileInput = el('input');
     fileInput.type = 'file'; fileInput.accept = '.json,application/json'; fileInput.multiple = true; fileInput.hidden = true;
     const importButton = button('＋ 여러 파일 불러오기', () => fileInput.click(), 'tm-primary');
-    const refreshButton = button('목록 다시 읽기', () => void task(load));
-    toolbar.append(importButton, refreshButton);
+    toolbar.append(importButton);
     const options = el('div', 'tm-options');
     const duplicateLabel = el('label', '', '같은 이름이 있으면');
     const duplicate = el('select');
@@ -439,7 +438,7 @@ async function openManager(initialQuery = '') {
     function adoptThemes(next, error = null) {
         if (busy) return;
         if (error) {
-            status.textContent = '목록 자동 갱신에 실패했어요. 연결을 확인하고 목록 다시 읽기를 눌러 주세요.';
+            status.textContent = '목록 자동 갱신에 실패했어요. 연결을 확인한 뒤 관리창을 닫았다 다시 열어 주세요.';
             return;
         }
         themes = next;
@@ -508,7 +507,7 @@ async function openManager(initialQuery = '') {
         });
         let verifyMessage = '';
         try { await load(); }
-        catch { verifyMessage = ' 목록을 다시 읽지 못했어요. 연결을 확인하고 목록 갱신을 눌러 주세요.'; }
+        catch { verifyMessage = ' 목록을 다시 읽지 못했어요. 연결을 확인한 뒤 관리창을 닫았다 다시 열어 주세요.'; }
         const failed = results.filter(r => !r.ok).length + invalid;
         showReport(`저장 ${results.filter(r => r.ok).length}개 · 건너뜀 ${skipped}개 · 실패 ${failed}개.${verifyMessage}`, rows);
     }
