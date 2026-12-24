@@ -116,12 +116,8 @@ async function openManager(initialQuery = '') {
     const root = el('section', 'tm-manager');
     root.setAttribute('aria-label', '테마 매니저');
     const heading = el('div', 'tm-heading');
-    const titleBlock = el('div');
-    titleBlock.append(el('span', 'tm-eyebrow', 'MY THEME COLLECTION'), el('h2', '', '테마 매니저'));
-    const version = el('span', 'tm-version', 'v1.0.0');
-    heading.append(titleBlock, version);
+    heading.append(el('h2', '', '테마 매니저'));
     const current = el('div', 'tm-current');
-    const help = el('p', 'tm-help', '테마를 모아 두고, 마음에 드는 분위기로 바꿔 보세요.');
     const toolbar = el('div', 'tm-toolbar');
     const fileInput = el('input');
     fileInput.type = 'file'; fileInput.accept = '.json,application/json'; fileInput.multiple = true; fileInput.hidden = true;
@@ -161,7 +157,7 @@ async function openManager(initialQuery = '') {
     const deleteButton = button('선택 삭제', () => void task(deleteSelected), 'tm-danger');
     footer.append(clearButton, exportButton, deleteButton);
     const footnote = el('p', 'tm-footnote', 'JSON 파일 여러 개를 선택할 수 있어요. 백업 JSON도 같은 버튼으로 복원해요.');
-    root.append(heading, help, current, toolbar, options, search, selectionBar, list, status, report, reloadBox, footer, footnote, fileInput);
+    root.append(heading, current, toolbar, options, search, selectionBar, list, status, report, reloadBox, footer, footnote, fileInput);
 
     function filtered() {
         const term = nameKey(search.value.trim());
@@ -194,8 +190,8 @@ async function openManager(initialQuery = '') {
             }
             const info = el('span', 'tm-theme-info');
             info.append(el('span', 'tm-theme-name', theme.name));
-            const meta = theme.name === power_user.theme ? '사용 중' : pendingNames.has(theme.name) ? '새로 불러온 테마 · 갱신 후 적용' : theme.custom_css ? '커스텀 CSS 포함' : '저장된 테마';
-            info.append(el('span', 'tm-theme-meta', meta));
+            const meta = theme.name === power_user.theme ? '사용 중' : pendingNames.has(theme.name) ? '갱신 후 적용' : '';
+            if (meta) info.append(el('span', 'tm-theme-meta', meta));
             label.append(checkbox, palette, info);
             const apply = button('적용', () => void task(async () => {
                 if (pendingNames.has(theme.name)) {

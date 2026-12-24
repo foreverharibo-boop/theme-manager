@@ -1,4 +1,4 @@
-# v1.0.0 검증 기록
+# v1.0.1 검증 기록
 
 검증 날짜: 2026-12-24 (Asia/Seoul)
 
@@ -6,7 +6,17 @@
 
 - `node --check index.js`, `node --check core.js`
 - `npm test`: 자동 테스트 16개 통과
-- manifest/package/README 버전 일치 및 ZIP 파일 목록·무결성 확인
+- manifest/package/README 버전 일치 및 GitHub 업로드 파일 확인
+- v1.0.0 ZIP은 별도로 검증한 초기 배포본이며, v1.0.1은 GitHub 업데이트로 배포
+
+## v1.0.1 표시 수정 검토
+
+- 관리창과 바로가기 버튼의 크기를 줄이고 상단 버전·소개 문구 제거
+- 일반 테마 행의 커스텀 CSS/저장 상태 설명 제거; 현재 적용·갱신 필요 상태만 유지
+- 고정 색상값을 제거하고 SillyTavern `--SmartTheme*` CSS 변수를 사용
+- 공식 `public/style.css`의 `input[type="checkbox"]:checked::before`가 기존 네이티브 체크표시와 중첩되는 원인 확인
+- 이 확장의 체크박스에만 `::before`/`::after` 장식을 제거하고 네이티브 표시 하나 유지
+- 기존 자동 검사 16개 통과. 파일 저장·삭제·적용 로직 변경 없음
 
 ## 자동 테스트 범위
 
