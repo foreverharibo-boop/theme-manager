@@ -2,7 +2,7 @@ import { getRequestHeaders, saveSettings, eventSource, event_types, settingsRead
 import { power_user, getThemeObject } from '../../../power-user.js';
 import { getContext } from '../../../extensions.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from '../../../popup.js';
-import { MAX_FILE_BYTES, MAX_BATCH, nameKey, storageKey, uniqueName, validateTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.3';
+import { nameKey, storageKey, uniqueName, prepareTheme, needsImportConfirmation, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.4';
 
 const REOPEN_KEY = 'theme-manager:reopen:v1';
 let opened = false;
@@ -239,7 +239,6 @@ async function openManager(initialQuery = '') {
 
     async function importFiles(files) {
         if (!files.length) return;
-        if (files.length > MAX_BATCH) throw new Error(`한 번에 ${MAX_BATCH}개 파일까지 선택해 주세요.`);
         await load();
         const occupied = new Set(themes.map(theme => storageKey(theme.name)));
         const defaults = getThemeObject('');
@@ -249,24 +248,21 @@ async function openManager(initialQuery = '') {
         let invalid = 0;
         for (const file of files) {
             try {
-                if (file.size > MAX_FILE_BYTES) throw new Error('파일당 최대 크기는 10MB예요.');
-                const values = parseThemeFile(await file.text(), file.name);
+                const values = parseThemeFile(await file.text());
                 for (const [index, value] of values.entries()) {
                     try {
-                        const warnings = [];
-                        const theme = validateTheme(value, defaults, file.name.replace(/\.json$/i, ''), warning => warnings.push(warning));
+                        const theme = prepareTheme(value, defaults);
                         if (duplicate.value === 'skip' && occupied.has(storageKey(theme.name))) {
                             skipped++; rows.push(`건너뜀 · ${file.name}: ${theme.name} (같은 이름)`); continue;
                         }
                         const previous = theme.name;
                         theme.name = uniqueName(theme.name, occupied);
-                        candidates.push({ theme, source: file.name, renamed: previous !== theme.name, warnings });
+                        candidates.push({ theme, source: file.name, renamed: previous !== theme.name, requiresConfirmation: needsImportConfirmation(value) });
                     } catch (error) { invalid++; rows.push(`실패 · ${file.name} [${index + 1}]: ${error.message}`); }
                 }
             } catch (error) { invalid++; rows.push(`실패 · ${file.name}: ${error.message}`); }
         }
-        if (candidates.length > MAX_BATCH) throw new Error(`테마가 ${MAX_BATCH}개를 넘어요. 파일을 나누어 선택해 주세요.`);
-        const external = candidates.filter(item => /@import|url\s*\(/i.test(item.theme.custom_css || ''));
+        const external = candidates.filter(item => item.requiresConfirmation);
         if (external.length) {
             const message = el('div');
             message.append(el('p', '', `${external.length}개 테마의 CSS에 외부 글꼴·이미지 등을 불러올 수 있는 코드가 있어요. 적용할 때 외부 주소에 연결될 수 있어요.`), el('p', '', '출처를 신뢰하는 파일이면 계속 불러와 주세요.'));
@@ -279,14 +275,12 @@ async function openManager(initialQuery = '') {
         }, (done, total) => { status.textContent = `테마 저장 중… ${done} / ${total}`; });
         results.forEach(result => {
             rows.push(`${result.ok ? '저장' : '실패'} · ${result.item.source} → ${result.item.theme.name}${result.ok ? (result.item.renamed ? ' (이름 중복으로 번호 추가)' : '') : `: ${result.error}`}`);
-            if (result.ok) result.item.warnings.forEach(warning => rows.push(`옵션 보정 · ${result.item.theme.name}: ${warning}`));
         });
         let verifyMessage = '';
         try { await load(); }
         catch { verifyMessage = ' 목록을 다시 읽지 못했어요. 연결을 확인하고 목록 갱신을 눌러 주세요.'; }
         const failed = results.filter(r => !r.ok).length + invalid;
-        const corrected = results.filter(r => r.ok && r.item.warnings.length).length;
-        showReport(`저장 ${results.filter(r => r.ok).length}개 · 건너뜀 ${skipped}개 · 실패 ${failed}개.${corrected ? ` 부가 옵션 보정 ${corrected}개.` : ''}${verifyMessage}`, rows);
+        showReport(`저장 ${results.filter(r => r.ok).length}개 · 건너뜀 ${skipped}개 · 실패 ${failed}개.${verifyMessage}`, rows);
     }
 
     async function deleteSelected() {
