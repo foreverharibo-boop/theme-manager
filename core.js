@@ -39,6 +39,50 @@ function isObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// getThemeObject() returns current live values, not a schema. Older imported themes
+// can leave nulls, numeric flags or strings there, so do not infer known field types from it.
+const themeTypes = new Map([
+    ...[
+        'fast_ui_mode', 'waifuMode', 'noShadows', 'timer_enabled', 'timestamps_enabled',
+        'timestamp_model_icon', 'mesIDDisplay_enabled', 'hideChatAvatars_enabled',
+        'message_token_count_enabled', 'expand_message_actions', 'enableZenSliders',
+        'enableLabMode', 'hotswap_enabled', 'bogus_folders', 'zoomed_avatar_magnification',
+        'reduced_motion', 'compact_input_area', 'show_swipe_num_all_messages', 'click_to_edit',
+    ].map(key => [key, 'boolean']),
+    ...[
+        'blur_strength', 'shadow_width', 'font_scale', 'chat_width', 'avatar_style', 'chat_display',
+    ].map(key => [key, 'number']),
+    ...[
+        'main_text_color', 'italics_text_color', 'underline_text_color', 'quote_text_color',
+        'blur_tint_color', 'chat_tint_color', 'user_mes_blur_tint_color', 'bot_mes_blur_tint_color',
+        'shadow_color', 'border_color', 'custom_css', 'toastr_position', 'media_display',
+    ].map(key => [key, 'string']),
+]);
+const INVALID_SETTING = Symbol('invalid theme setting');
+
+function normalizeSetting(value, expected) {
+    if (value === null || value === undefined) return undefined;
+    if (expected === 'boolean') {
+        if (typeof value === 'boolean') return value;
+        if (value === 0 || value === 1) return value === 1;
+        if (typeof value === 'string') {
+            const flag = value.trim().toLowerCase();
+            if (['true', '1', 'on', 'yes'].includes(flag)) return true;
+            if (['false', '0', 'off', 'no'].includes(flag)) return false;
+        }
+        return INVALID_SETTING;
+    }
+    if (expected === 'number' && typeof value === 'string') {
+        const number = value.trim();
+        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(number)) return INVALID_SETTING;
+        value = Number(number);
+    }
+    if (!['string', 'boolean', 'number'].includes(typeof value) ||
+        (expected !== 'undefined' && typeof value !== expected) ||
+        (typeof value === 'number' && !Number.isFinite(value))) return INVALID_SETTING;
+    return value;
+}
+
 /** Only theme fields exported by the installed ST version are imported. */
 export function validateTheme(value, defaults, fallbackName) {
     if (!isObject(value)) throw new Error('테마가 JSON 객체가 아니에요.');
@@ -49,12 +93,14 @@ export function validateTheme(value, defaults, fallbackName) {
     }
     const result = { name: cleanName(value.name || fallbackName) };
     for (const key of keys) {
-        const v = Object.hasOwn(value, key) ? value[key] : defaults[key];
+        const expected = themeTypes.get(key) ?? typeof defaults[key];
+        // Null means unspecified: use a compatible current value, or omit the field.
+        // Invalid live defaults must not reject an otherwise valid incoming theme.
+        const supplied = Object.hasOwn(value, key) && value[key] != null;
+        const v = normalizeSetting(supplied ? value[key] : defaults[key], expected);
         if (v === undefined) continue;
-        const expected = typeof defaults[key];
-        if (v === null || !['string', 'boolean', 'number'].includes(typeof v) ||
-            (expected !== 'undefined' && typeof v !== expected) ||
-            (typeof v === 'number' && !Number.isFinite(v))) {
+        if (v === INVALID_SETTING) {
+            if (!supplied) continue;
             throw new Error(`${key}: 설정값 형식이 올바르지 않아요.`);
         }
         if (key === 'font_scale' && (v <= 0 || v > 10)) throw new Error('글자 크기 값이 범위를 벗어났어요.');

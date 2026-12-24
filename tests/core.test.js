@@ -13,7 +13,7 @@ test('standard theme preserves CSS and fills omitted settings without touching d
 });
 
 test('unrelated files, malformed values and unsafe numeric values are rejected', () => {
-    for (const input of [null, [], { name: 'settings', api_key: 'secret' }, { custom_css: {} }, { font_scale: 0 }, { font_scale: NaN }, { chat_width: 200 }, { noShadows: 'false' }, { name: 123, custom_css: '' }]) {
+    for (const input of [null, [], { name: 'settings', api_key: 'secret' }, { custom_css: {} }, { font_scale: 0 }, { font_scale: NaN }, { chat_width: 200 }, { noShadows: 'maybe' }, { name: 123, custom_css: '' }]) {
         assert.throws(() => validateTheme(input, defaults));
     }
 });
@@ -76,4 +76,70 @@ test('a failed save does not prevent later files from saving, writes stay sequen
 
 test('oversized bundles are rejected before writes', () => {
     assert.throws(() => parseThemeFile(JSON.stringify(makeBundle(Array(501).fill({ name: 'A' }))), 'x'));
+});
+
+test('legacy boolean representations are normalized without treating false strings as true', () => {
+    const schema = { ...defaults, enableZenSliders: false, enableLabMode: false };
+    for (const [input, expected] of [[false, false], [true, true], [0, false], [1, true], ['false', false], ['TRUE', true], [' 0 ', false], ['1', true], ['off', false], ['ON', true], ['no', false], ['yes', true]]) {
+        const result = validateTheme({ enableZenSliders: input, enableLabMode: input }, schema);
+        assert.equal(result.enableZenSliders, expected);
+        assert.equal(result.enableLabMode, expected);
+    }
+});
+
+test('known boolean types do not depend on the active theme using a string, number or null', () => {
+    for (const current of [null, undefined, 0, 1, 'false', 'true', {}]) {
+        const schema = { ...defaults, enableZenSliders: current };
+        assert.equal(validateTheme({ enableZenSliders: false }, schema).enableZenSliders, false);
+        assert.equal(validateTheme({ enableZenSliders: 'true' }, schema).enableZenSliders, true);
+    }
+});
+
+test('null optional values use valid current values and omit invalid live values', () => {
+    const schema = { ...defaults, enableZenSliders: true, enableLabMode: null, hotswap_enabled: {} };
+    const result = validateTheme({ name: 'Nullable', enableZenSliders: null, enableLabMode: null, custom_css: '.a { color: pink; }' }, schema);
+    assert.equal(result.enableZenSliders, true);
+    assert.equal(Object.hasOwn(result, 'enableLabMode'), false);
+    assert.equal(Object.hasOwn(result, 'hotswap_enabled'), false);
+    assert.equal(result.custom_css, '.a { color: pink; }');
+    assert.equal(schema.enableZenSliders, true);
+});
+
+test('known number fields accept finite decimal strings even with string live values', () => {
+    const schema = { ...defaults, font_scale: '1', chat_width: null };
+    const result = validateTheme({ font_scale: '0.8', chat_width: '70' }, schema);
+    assert.equal(result.font_scale, 0.8);
+    assert.equal(result.chat_width, 70);
+    for (const value of ['', ' ', 'Infinity', 'NaN', 'abc', '0', '11']) {
+        assert.throws(() => validateTheme({ font_scale: value }, schema));
+    }
+});
+
+test('objects, arrays and ambiguous flags remain rejected in theme options', () => {
+    const schema = { ...defaults, enableZenSliders: false };
+    for (const value of [[], {}, 2, -1, 'disabled?', '']) {
+        assert.throws(() => validateTheme({ enableZenSliders: value }, schema), /enableZenSliders/);
+    }
+});
+
+test('absent optional options normalize compatible current values without mutating them', () => {
+    const schema = { ...defaults, enableZenSliders: 'false', enableLabMode: 1 };
+    const result = validateTheme({ custom_css: '' }, schema);
+    assert.equal(result.enableZenSliders, false);
+    assert.equal(result.enableLabMode, true);
+    assert.equal(schema.enableZenSliders, 'false');
+    assert.equal(schema.enableLabMode, 1);
+});
+
+test('legacy fixtures pass through file and bundle parsing before batch saves', async () => {
+    const schema = { ...defaults, enableZenSliders: null, enableLabMode: 'false' };
+    const fixtures = [{ name: 'Legacy Blue', enableZenSliders: 0, enableLabMode: null, custom_css: '.x { color: blue; }' }, { name: 'Legacy Berry', enableZenSliders: 'false', enableLabMode: '0', custom_css: '.x { color: pink; }' }];
+    const parsed = parseThemeFile(JSON.stringify(makeBundle(fixtures)), 'legacy-backup.json');
+    const saved = [];
+    const results = await runBatch(parsed, async theme => {
+        saved.push(validateTheme(theme, schema));
+    });
+    assert.deepEqual(results.map(r => r.ok), [true, true]);
+    assert.deepEqual(saved.map(t => t.enableZenSliders), [false, false]);
+    assert.deepEqual(saved.map(t => t.custom_css), fixtures.map(t => t.custom_css));
 });
