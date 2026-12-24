@@ -2,12 +2,16 @@ import { getRequestHeaders, saveSettings, saveSettingsDebounced, eventSource, ev
 import { power_user, getThemeObject } from '../../../power-user.js';
 import { getContext } from '../../../extensions.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from '../../../popup.js';
-import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.6';
+import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.7';
 
 const REOPEN_KEY = 'theme-manager:reopen:v1';
 let opened = false;
 let dirty = false;
 let refreshView = null;
+// Session-only cache: opening the manager again does not reread every theme file.
+let cachedThemes = null;
+let themeListRequest = null;
+let themeCacheRevision = 0;
 // A failed native import may leave a name in ST's private registry.
 const reservedNames = new Set();
 
@@ -51,6 +55,28 @@ async function readThemes() {
     return data.themes.filter(theme => theme && typeof theme.name === 'string');
 }
 
+function invalidateThemeCache() {
+    cachedThemes = null;
+    themeListRequest = null;
+    themeCacheRevision++;
+}
+
+async function getThemeList(refresh = false) {
+    if (!refresh && cachedThemes !== null) return cachedThemes;
+    if (themeListRequest) return themeListRequest;
+    const revision = themeCacheRevision;
+    const request = readThemes().then(themes => {
+        const sorted = themes.sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
+        // An older read must never repopulate the cache after a mutation/reset.
+        if (revision === themeCacheRevision) cachedThemes = sorted;
+        return sorted;
+    }).finally(() => {
+        if (themeListRequest === request) themeListRequest = null;
+    });
+    themeListRequest = request;
+    return request;
+}
+
 function nativeApply(name) {
     const select = document.getElementById('themes');
     if (!select || !Array.from(select.options).some(option => option.value === name)) {
@@ -76,6 +102,7 @@ async function nativeImport(theme) {
     const transfer = new DataTransfer();
     transfer.items.add(new File([JSON.stringify(theme)], `${theme.name}.json`, { type: 'application/json' }));
     try {
+        invalidateThemeCache();
         input.files = transfer.files;
         // triggerHandler returns the native async handler's promise; dispatchEvent does not.
         const completion = $(input).triggerHandler('change');
@@ -180,6 +207,7 @@ async function nativeDelete(name) {
     eventSource.on(event_types.POPUP_OPENED, onPopup);
     try {
         // deleteTheme captures the name before its first await; no theme is applied here.
+        invalidateThemeCache();
         power_user.theme = name;
         const completion = $(control).triggerHandler('click');
         power_user.theme = previousTheme;
@@ -252,9 +280,9 @@ async function reloadManager(query = '', apply = null) {
 async function openManager(initialQuery = '') {
     if (opened) return;
     opened = true;
-    let themes = [];
+    let themes = cachedThemes ?? [];
     let busy = false;
-    let loaded = false;
+    let loaded = cachedThemes !== null;
     let selected = new Set();
     let popup;
     const root = el('section', 'tm-manager');
@@ -286,7 +314,7 @@ async function openManager(initialQuery = '') {
     selectionBar.append(selectLabel, count);
     const list = el('div', 'tm-list');
     list.setAttribute('role', 'list');
-    const status = el('div', 'tm-status', '테마를 불러오는 중…');
+    const status = el('div', 'tm-status', loaded ? `${themes.length}개의 테마가 있어요.` : '테마를 불러오는 중…');
     status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
     const report = el('details', 'tm-report'); report.hidden = true;
     const reportTitle = el('summary', '', '작업 결과 자세히');
@@ -326,17 +354,11 @@ async function openManager(initialQuery = '') {
                 checkbox.checked ? selected.add(theme.name) : selected.delete(theme.name);
                 render();
             });
-            const palette = el('span', 'tm-palette'); palette.setAttribute('aria-hidden', 'true');
-            for (const key of ['blur_tint_color', 'main_text_color', 'quote_text_color']) {
-                const swatch = el('span');
-                if (typeof theme[key] === 'string' && CSS.supports('color', theme[key])) swatch.style.backgroundColor = theme[key];
-                palette.append(swatch);
-            }
             const info = el('span', 'tm-theme-info');
             info.append(el('span', 'tm-theme-name', theme.name));
             const meta = theme.name === power_user.theme ? '사용 중' : '';
             if (meta) info.append(el('span', 'tm-theme-meta', meta));
-            label.append(checkbox, palette, info);
+            label.append(checkbox, info);
             const apply = button('적용', () => void task(async () => {
                 nativeApply(theme.name);
                 status.textContent = `${theme.name} 테마를 적용했어요.`;
@@ -353,8 +375,8 @@ async function openManager(initialQuery = '') {
         root.setAttribute('aria-busy', String(busy));
     }
 
-    async function load() {
-        themes = (await readThemes()).sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
+    async function load(refresh = true) {
+        themes = await getThemeList(refresh);
         selected = new Set([...selected].filter(name => themes.some(theme => theme.name === name)));
         loaded = true;
         status.textContent = `${themes.length}개의 테마를 불러왔어요.`;
@@ -472,8 +494,9 @@ async function openManager(initialQuery = '') {
             onClosing: () => !busy,
         });
         popup.dlg.classList.add('tm-dialog');
+        render();
         const showing = popup.show();
-        await task(load);
+        if (!loaded) await task(() => load(false));
         await showing;
     } catch (error) { notifyError(error); }
     finally {
@@ -522,3 +545,6 @@ if (settingsReady) mount();
 else eventSource.once(event_types.SETTINGS_LOADED, mount);
 
 if (event_types.THEME_UPDATED) eventSource.on(event_types.THEME_UPDATED, () => refreshView?.());
+
+// A settings/account reload must not reuse the previous session list.
+eventSource.on(event_types.SETTINGS_LOADED, invalidateThemeCache);

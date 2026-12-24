@@ -134,12 +134,6 @@
 .tm-row:hover { background: var(--tm-panel); }
 .tm-row.tm-active { background: var(--tm-selected); }
 .tm-row-label { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; cursor: pointer; }
-.tm-palette {
-    display: flex; flex-shrink: 0; width: 28px; height: 28px;
-    border: 1px solid var(--tm-line); border-radius: 6px;
-    overflow: hidden; background: var(--tm-panel);
-}
-.tm-palette span { flex: 1; }
 .tm-theme-info { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
 .tm-theme-name { overflow-wrap: anywhere; font-weight: 600; font-size: 12px; }
 .tm-theme-meta { font-size: 10px; color: var(--tm-muted); }
@@ -183,7 +177,6 @@
     .tm-heading h2 { font-size: 18px; }
     .tm-row { padding: 7px 3px; gap: 6px; }
     .tm-row-label { gap: 7px; }
-    .tm-palette { width: 24px; height: 27px; }
     .tm-reload { flex-direction: column; align-items: stretch; }
     .tm-footer { gap: 5px; }
 }

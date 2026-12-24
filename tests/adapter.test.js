@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import * as core from '../core.js';
 import { EventEmitter } from 'node:events';
 
 // Execute the production module with host imports injected. No browser or live ST data.
@@ -9,7 +10,7 @@ const source = (await readFile(new URL('../index.js', import.meta.url), 'utf8'))
 function runtime(extra = {}) {
     const eventSource = new EventEmitter();
     const context = vm.createContext({
-        console, AbortSignal, eventSource,
+        console, AbortSignal, eventSource, ...core,
         event_types: { SETTINGS_LOADED: 'loaded', SETTINGS_UPDATED: 'saved' },
         settingsReady: false,
         getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'test-token' }),
@@ -382,4 +383,112 @@ test('cancelled batch or failed fallback save never invokes native deletion', as
     ctx.flushSettings = async () => { throw new Error('settings failed'); };
     await assert.rejects(ctx.deleteSelected(), /settings failed/);
     assert.equal(order.some(item => item[0] === 'delete'), false);
+});
+
+test('theme cache reads once across repeated opens, including an empty collection', async () => {
+    for (const themes of [[{ name: 'B' }, { name: 'A' }], []]) {
+        let reads = 0;
+        const ctx = runtime({ fetch: async () => { reads++; return { ok: true, json: async () => ({ themes }) }; } });
+        const first = await ctx.getThemeList();
+        assert.equal(await ctx.getThemeList(), first);
+        assert.equal(await ctx.getThemeList(), first);
+        assert.equal(reads, 1);
+        assert.deepEqual(Array.from(first, t => t.name), themes.map(t => t.name).sort());
+    }
+});
+
+test('manual refresh updates cached content and subsequent opens reuse it', async () => {
+    let themes = [{ name: 'A' }]; let reads = 0;
+    const ctx = runtime({ fetch: async () => { reads++; return { ok: true, json: async () => ({ themes }) }; } });
+    await ctx.getThemeList();
+    themes = [{ name: 'B', custom_css: '.updated{}' }];
+    const refreshed = await ctx.getThemeList(true);
+    assert.equal(refreshed[0].name, 'B');
+    assert.equal(refreshed[0].custom_css, '.updated{}');
+    assert.equal(await ctx.getThemeList(), refreshed);
+    assert.equal(reads, 2);
+});
+
+test('concurrent reads are shared and a failed request can be retried', async () => {
+    let finish; let reads = 0;
+    const ctx = runtime({ fetch: () => { reads++; return new Promise(resolve => { finish = resolve; }); } });
+    const a = ctx.getThemeList(); const b = ctx.getThemeList();
+    assert.equal(reads, 1);
+    finish({ ok: false, status: 503 });
+    await Promise.all([assert.rejects(a, /503/), assert.rejects(b, /503/)]);
+    const c = ctx.getThemeList();
+    finish({ ok: true, json: async () => ({ themes: [{ name: 'A' }] }) });
+    assert.equal((await c)[0].name, 'A');
+    assert.equal(reads, 2);
+});
+
+test('cache invalidation prevents a late pre-mutation read from replacing the current list', async () => {
+    const pending = [];
+    const ctx = runtime({ fetch: () => new Promise(resolve => pending.push(resolve)) });
+    const old = ctx.getThemeList();
+    ctx.invalidateThemeCache();
+    const fresh = ctx.getThemeList();
+    pending[1]({ ok: true, json: async () => ({ themes: [{ name: 'new' }] }) });
+    await fresh;
+    pending[0]({ ok: true, json: async () => ({ themes: [{ name: 'old' }] }) });
+    await old;
+    assert.equal((await ctx.getThemeList())[0].name, 'new');
+});
+
+test('settings reload discards the previous session cache', async () => {
+    let name = 'first account'; let reads = 0;
+    const ctx = runtime({ fetch: async () => { reads++; return { ok: true, json: async () => ({ themes: [{ name }] }) }; } });
+    await ctx.getThemeList();
+    // Avoid mounting the UI in this host-only test; keep the real cache listener.
+    for (const handler of ctx.eventSource.listeners('loaded')) if (handler.name === 'mount') ctx.eventSource.removeListener('loaded', handler);
+    name = 'second account'; ctx.eventSource.emit('loaded');
+    assert.equal((await ctx.getThemeList())[0].name, 'second account');
+    assert.equal(reads, 2);
+});
+
+test('native import and deletion invalidate cached files even when the host operation fails', async () => {
+    const imported = importRuntime(async () => {});
+    vm.runInContext('cachedThemes = [{name:"A"}]', imported.ctx);
+    await assert.rejects(imported.ctx.nativeImport({ name: 'B' }));
+    assert.equal(vm.runInContext('cachedThemes', imported.ctx), null);
+    const deleted = deleteRuntime(async () => {});
+    vm.runInContext('cachedThemes = [{name:"A"},{name:"B"}]', deleted.ctx);
+    await assert.rejects(deleted.ctx.nativeDelete('B'));
+    assert.equal(vm.runInContext('cachedThemes', deleted.ctx), null);
+});
+
+test('reopening the real manager immediately renders the cache without a loading request or swatches', async () => {
+    class Node {
+        constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this.value = ''; }
+        append(...nodes) { this.children.push(...nodes); }
+        replaceChildren(...nodes) { this.children = nodes; }
+        setAttribute(key, value) { this.attrs[key] = value; }
+        addEventListener(name, action) { this.listeners[name] = action; }
+        querySelectorAll() { return this.children.flatMap(child => [child, ...child.querySelectorAll()]); }
+    }
+    let popup; let close; let reads = 0;
+    const ctx = runtime({
+        document: { createElement: tag => new Node(tag) },
+        Option: class extends Node { constructor(label, value) { super('option'); this.value = value; } },
+        POPUP_TYPE: { TEXT: 1 },
+        Popup: class {
+            constructor(root) { this.root = root; this.dlg = { classList: { add() {} } }; popup = this; }
+            show() { return new Promise(resolve => { close = resolve; }); }
+        },
+        $: () => ({ on() {}, off() {} }),
+        fetch: async () => { reads++; return { ok: true, json: async () => ({ themes: [{ name: 'Pink', custom_css: 'body{color:pink}' }] }) }; },
+    });
+    const first = ctx.openManager();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, 1);
+    assert.equal(popup.root.querySelectorAll().some(n => n.className === 'tm-theme-name' && n.textContent === 'Pink'), true);
+    close(); await first;
+    const second = ctx.openManager();
+    const nodes = popup.root.querySelectorAll();
+    assert.equal(reads, 1);
+    assert.equal(nodes.some(n => n.className === 'tm-theme-name' && n.textContent === 'Pink'), true);
+    assert.equal(nodes.some(n => n.className === 'tm-palette'), false);
+    assert.equal(nodes.find(n => n.className === 'tm-status').textContent.includes('불러오는 중'), false);
+    assert.equal(popup.root.attrs['aria-busy'], 'false');
+    close(); await second;
 });
