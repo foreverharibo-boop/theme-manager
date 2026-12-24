@@ -2,13 +2,13 @@ import { getRequestHeaders, saveSettings, saveSettingsDebounced, eventSource, ev
 import { power_user, getThemeObject } from '../../../power-user.js';
 import { getContext } from '../../../extensions.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from '../../../popup.js';
-import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.5';
+import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.6';
 
 const REOPEN_KEY = 'theme-manager:reopen:v1';
 let opened = false;
 let dirty = false;
 let refreshView = null;
-// Native deletion/save failures can leave names in ST's private registry until reload.
+// A failed native import may leave a name in ST's private registry.
 const reservedNames = new Set();
 
 function el(tag, className = '', text = '') {
@@ -101,6 +101,109 @@ async function nativeImport(theme) {
     }
 }
 
+// Restore only theme controls changed by ST's automatic post-delete fallback.
+// Use their normal handlers so unsaved CSS/colours and live settings stay in sync.
+function restoreThemeSnapshot(snapshot) {
+    const colors = {
+        main_text_color: 'main-text', italics_text_color: 'italics', underline_text_color: 'underline',
+        quote_text_color: 'quote', blur_tint_color: 'blur-tint', chat_tint_color: 'chat-tint',
+        user_mes_blur_tint_color: 'user-mes-blur-tint', bot_mes_blur_tint_color: 'bot-mes-blur-tint',
+        shadow_color: 'shadow', border_color: 'border',
+    };
+    const controls = {
+        custom_css: ['customCSS', 'input'], chat_width: ['chat_width_slider', 'input'],
+        font_scale: ['font_scale', 'input'], blur_strength: ['blur_strength', 'input'], shadow_width: ['shadow_width', 'input'],
+        fast_ui_mode: ['fast_ui_mode', 'change'], waifuMode: ['waifuMode', 'change'],
+        noShadows: ['noShadowsmode', 'change'], avatar_style: ['avatar_style', 'change'],
+        chat_display: ['chat_display', 'change'], toastr_position: ['toastr_position', 'change'],
+        timer_enabled: ['messageTimerEnabled', 'input'], timestamps_enabled: ['messageTimestampsEnabled', 'input'],
+        timestamp_model_icon: ['messageModelIconEnabled', 'input'], message_token_count_enabled: ['messageTokensEnabled', 'input'],
+        mesIDDisplay_enabled: ['mesIDDisplayEnabled', 'input'], hideChatAvatars_enabled: ['hideChatAvatarsEnabled', 'input'],
+        expand_message_actions: ['expandMessageActions', 'input'], hotswap_enabled: ['hotswapEnabled', 'input'],
+        bogus_folders: ['bogus_folders', 'input'], zoomed_avatar_magnification: ['zoomed_avatar_magnification', 'input'],
+        reduced_motion: ['reduced_motion', 'input'], compact_input_area: ['compact_input_area', 'input'],
+        show_swipe_num_all_messages: ['show_swipe_num_all_messages', 'input'],
+        click_to_edit: ['click_to_edit', 'input'],
+        // Native applyTheme only updates these values, without rebuilding sliders/reloading chat.
+        enableZenSliders: ['enableZenSliders'], enableLabMode: ['enableLabMode'], media_display: ['media_display'],
+    };
+    const changed = Object.entries(snapshot).filter(([key, value]) => key !== 'name' && !Object.is(power_user[key], value));
+    const { name, ...values } = snapshot;
+    Object.assign(power_user, values);
+    for (const [key, value] of changed) {
+        if (colors[key]) {
+            const picker = document.getElementById(`${colors[key]}-color-picker`);
+            picker?.setAttribute('color', value);
+            picker?.dispatchEvent(new CustomEvent('change', { detail: { rgba: value } }));
+        } else if (controls[key]) {
+            const [id, event] = controls[key];
+            const control = document.getElementById(id);
+            if (!control) continue;
+            if (control.type === 'checkbox') $(control).prop('checked', value);
+            else $(control).val(value);
+            if (event) $(control).triggerHandler(event, { forced: true });
+        }
+    }
+    // Keep the original values even if a UI handler normalizes its input.
+    Object.assign(power_user, values);
+}
+
+/** Called only for a target already approved in the batch confirmation. */
+async function nativeDelete(name) {
+    const control = document.getElementById('ui-preset-delete-button');
+    const select = document.getElementById('themes');
+    if (!control || !select || !event_types.POPUP_OPENED) {
+        throw new Error('실리 기본 테마 삭제를 연결하지 못했어요.');
+    }
+    if (!Array.from(select.options).some(option => option.value === name)) {
+        throw new Error('삭제할 테마가 기본 목록에 없어요. 목록을 다시 확인해 주세요.');
+    }
+    if (power_user.theme === name || select.options.length < 2) {
+        throw new Error('남길 테마를 먼저 적용해 주세요.');
+    }
+    const previousTheme = power_user.theme;
+    const previousSelection = select.value;
+    const snapshot = getThemeObject(previousTheme);
+    const chat = document.getElementById('chat');
+    const scrollTop = chat?.scrollTop;
+    let confirmed = false;
+    const onPopup = popup => {
+        // Approve exactly one native confirmation for this already-approved name.
+        // Unrelated dialogs and import warnings are never touched.
+        if (confirmed || popup.type !== POPUP_TYPE.CONFIRM) return;
+        const marker = popup.content?.querySelector('[data-i18n="Are you sure you want to delete the theme?"]');
+        if (marker?.parentElement?.querySelector('b')?.textContent !== `"${name}"`) return;
+        confirmed = true;
+        popup.dlg.style.visibility = 'hidden';
+        void popup.completeAffirmative().catch(notifyError);
+    };
+    eventSource.on(event_types.POPUP_OPENED, onPopup);
+    try {
+        // deleteTheme captures the name before its first await; no theme is applied here.
+        power_user.theme = name;
+        const completion = $(control).triggerHandler('click');
+        power_user.theme = previousTheme;
+        if (!completion || typeof completion.then !== 'function') {
+            throw new Error('실리 기본 삭제의 완료를 확인하지 못했어요.');
+        }
+        await completion;
+        if (Array.from(select.options).some(option => option.value === name)) {
+            throw new Error('삭제가 취소되었거나 실패했어요. 실리의 오류 안내를 확인해 주세요.');
+        }
+        reservedNames.delete(name);
+        dirty = reservedNames.size > 0;
+    } finally {
+        eventSource.removeListener(event_types.POPUP_OPENED, onPopup);
+        power_user.theme = previousTheme;
+        try { restoreThemeSnapshot(snapshot); }
+        finally {
+            select.value = previousSelection;
+            if (chat) chat.scrollTop = scrollTop;
+            saveSettingsDebounced();
+        }
+    }
+}
+
 async function flushSettings() {
     let saved = false;
     const onSaved = () => { saved = true; };
@@ -189,7 +292,7 @@ async function openManager(initialQuery = '') {
     const reportTitle = el('summary', '', '작업 결과 자세히');
     const reportList = el('ul'); report.append(reportTitle, reportList);
     const reloadBox = el('div', 'tm-reload');
-    const reloadText = el('span', '', '삭제하거나 불러오기에 실패한 이름의 내부 기록은 새로고침으로 정리할 수 있어요.');
+    const reloadText = el('span', '', '불러오기에 실패한 이름의 내부 기록은 새로고침으로 정리할 수 있어요.');
     const reloadButton = button('저장 후 목록 갱신', () => void task(() => reloadManager(search.value)), 'tm-primary');
     reloadBox.append(reloadText, reloadButton);
     const footer = el('div', 'tm-footer');
@@ -339,15 +442,8 @@ async function openManager(initialQuery = '') {
             await flushSettings();
         }
         const results = await runBatch(targets, async theme => {
-            dirty = true;
-            await post('/api/themes/delete', { name: theme.name });
-            reservedNames.add(theme.name);
+            await nativeDelete(theme.name);
             selected.delete(theme.name);
-            // Remove stale options immediately; ST's private registry updates on reload.
-            const select = document.getElementById('themes');
-            for (const option of Array.from(select?.options || [])) {
-                if (option.value === theme.name) option.remove();
-            }
         }, (done, total) => { status.textContent = `테마 삭제 중… ${done} / ${total}`; });
         let verifyMessage = '';
         try { await load(); }

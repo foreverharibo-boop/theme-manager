@@ -1,34 +1,38 @@
-# v1.0.5 검증 기록
+# v1.0.6 검증 기록
 
 검증 날짜: 2026-12-24 (Asia/Seoul)
 
 ## 변경 범위
 
-- 직접 저장 API를 호출하던 가져오기를 실리 기본 파일 선택 처리 호출로 변경
-- DataTransfer/File로 한 파일씩 전달하고 jQuery triggerHandler가 반환한 비동기 작업 완료를 기다림
-- 기본 가져오기가 저장과 내부 테마 등록을 함께 수행해 새로고침 없이 적용 가능
-- 기본 가져오기에서 변경하는 현재 테마 이름을 복구하고 사용자 CSS와 설정은 그대로 유지
-- 기본 확인창을 사용하고 파일별 취소·실패 시 다음 파일 계속 처리
-- 삭제·실패 후 내부에 남을 수 있는 이름과 충돌 방지
-- 실행 파일 및 core.js URL, manifest/package 버전 1.0.5 일치
+- 직접 삭제 API를 호출하던 처리를 실리 기본 삭제 버튼의 비동기 처리로 변경
+- 기본 삭제가 서버 파일·내부 테마 배열·선택 옵션을 함께 갱신해 새로고침 불필요
+- 관리창의 일괄 확인에서 승인한 이름만, 실행 중인 한 건의 기본 삭제 확인창과 정확히 대조해 처리
+- 관련 없는 팝업·가져오기 경고는 자동 확인하지 않으며 리스너는 성공·실패 모두 해제
+- 기본 삭제의 자동 테마 변경 후 현재 이름·테마 설정·미저장 CSS·선택 상태 복구
+- 사용 중인 테마를 삭제할 때는 승인한 대체 테마를 적용·저장한 후 삭제
+- 실패한 기본 가져오기 복구용 새로고침은 유지하되 정상 삭제에는 표시하지 않음
+- manifest/package 및 모듈 URL 버전 1.0.6 일치
 
 ## 통과한 검사
 
 - JavaScript 문법 검사: index.js, core.js
-- `npm test`: 24개 통과
-- 실제 공식 importTheme/saveTheme/getNewTheme/getThemeObject 및 파일 선택 change 처리 코드를 추출한 모의 환경 실행: 즉시 내부 등록·적용, 슬라이더 문자열/null 원문 유지, 누락 CSS 기본값, @import 확인 취소, 서버 저장 실패, 실패 후 다음 파일 가져오기, 현재 선택 복구 확인
-- release 및 staging의 기본 가져오기 파일 선택 처리 확인
-- manifest/package/README 버전 일치 및 GitHub 배포 파일 확인
-
-자동 테스트는 기존 파싱·중복 이름·백업·일괄 처리·설정 저장 검증에 더해 비동기 등록 대기, 새로고침 없는 즉시 적용, 원문 옵션 전달, 현재 테마와 CSS 보존, 확인 취소, 저장 실패, 연결 불가 시 처리 및 파일별 순차 실행을 확인합니다.
+- `npm test`: 33개 통과
+- 실제 공식 deleteTheme/importTheme/saveTheme/getNewTheme/getThemeObject/applyTheme 및 버튼·파일 선택 처리 코드를 추출한 모의 환경 실행
+- 삭제 직후 서버 파일·내부 배열·선택 목록 제거 확인
+- 같은 이름으로 즉시 재가져오기 후 해당 CSS 적용 확인
+- 현재 이름, 미저장 CSS·색·글꼴 크기·와이프 모드 설정 복구 확인
+- 삭제 서버 오류 시 파일·목록 유지, 이후 삭제 재시도 성공 확인
+- 한 건에 대한 정확한 삭제 확인만 처리하고 리스너 해제 확인
+- 현재 테마 삭제 시 대체 테마 적용·설정 저장이 삭제보다 먼저 수행됨을 확인
+- 일괄 확인 취소 또는 대체 설정 저장 실패 시 삭제 요청 미실행 확인
+- GitHub 배포 파일과 검증한 파일 일치 확인
 
 ## 기준 소스
 
-- [power-user.js](https://github.com/SillyTavern/SillyTavern/blob/release/public/scripts/power-user.js): importTheme, saveTheme, getNewTheme, getThemeObject, ui_preset_import_file change
-- [staging power-user.js](https://github.com/SillyTavern/SillyTavern/blob/staging/public/scripts/power-user.js): 기본 가져오기 파일 선택 처리
-- [script.js](https://github.com/SillyTavern/SillyTavern/blob/release/public/script.js): saveSettingsDebounced export
-- [themes.js](https://github.com/SillyTavern/SillyTavern/blob/release/src/endpoints/themes.js): 테마 저장·삭제 API
+- [power-user.js](https://github.com/SillyTavern/SillyTavern/blob/staging/public/scripts/power-user.js): deleteTheme, importTheme, saveTheme, getNewTheme, getThemeObject, applyTheme, 테마 조작 버튼 및 설정 이벤트
+- [themeDelete.html](https://github.com/SillyTavern/SillyTavern/blob/staging/public/scripts/templates/themeDelete.html): 삭제 확인창의 종류와 대상 이름 식별
+- [popup.js](https://github.com/SillyTavern/SillyTavern/blob/release/public/scripts/popup.js): POPUP_OPENED와 completeAffirmative
 
 ## 검증 한계
 
-모의 DOM/네트워크 환경과 자동 테스트 결과이며 Android/Termux 실기기와 전체 실리태번 화면 실행 검증은 아닙니다. 사용자에게 오류가 난 실제 테마 JSON은 제공되지 않았습니다. 기본 가져오기 파일 입력 요소와 jQuery 비동기 change 처리에 의존하며 이 구조가 바뀌는 실리 버전에서는 추가 대응이 필요합니다. 삭제와 기본 가져오기 실패 후 남은 내부 이름 정리용 수동 새로고침 기능은 유지합니다.
+자동 테스트 및 실제 함수 소스를 실행하는 모의 DOM/네트워크 검증입니다. 현재 실행 환경의 Chromium 실행 파일이 없어 브라우저 통합 검사는 실행하지 못했습니다. Android/Termux 실기기 검증은 포함되지 않습니다. 실리 기본 버튼·비동기 이벤트·삭제 확인 템플릿에 의존하며 해당 구조가 바뀌는 버전에서는 추가 대응이 필요합니다. 기본 삭제의 자동 테마 적용 과정에서 실리 자체 알림이 나타날 수 있습니다.

@@ -196,3 +196,190 @@ test('bulk native imports finish sequentially and continue after a failed file',
     assert.deepEqual(select.options.map(o => o.value), ['A', 'B', 'C']);
     assert.equal(ctx.power_user.theme, 'A');
 });
+
+function deleteRuntime(handler) {
+    const button = {};
+    const select = { value: 'A', options: ['A', 'B', 'C'].map(value => ({ value })) };
+    const cssInput = { type: 'textarea', value: '.unsaved {}' };
+    let appearance = cssInput.value;
+    const ctx = runtime({
+        event_types: { SETTINGS_LOADED: 'loaded', SETTINGS_UPDATED: 'saved', POPUP_OPENED: 'popup' },
+        POPUP_TYPE: { CONFIRM: 1 }, saveSettingsDebounced() {},
+        document: { getElementById: id => ({ themes: select, 'ui-preset-delete-button': button, customCSS: cssInput })[id] },
+        power_user: { theme: 'A', custom_css: cssInput.value, unrelated: { keep: true } },
+    });
+    ctx.getThemeObject = name => ({ name, custom_css: ctx.power_user.custom_css });
+    ctx.$ = node => ({
+        triggerHandler: event => {
+            if (node === button) { assert.equal(event, 'click'); return handler(ctx, select); }
+            assert.equal(node, cssInput); assert.equal(event, 'input');
+            appearance = cssInput.value; ctx.power_user.custom_css = cssInput.value;
+        },
+        val: value => { node.value = value; },
+    });
+    function popup(name, kind = 'theme', type = 1) {
+        let confirmed = 0;
+        return {
+            type, dlg: { style: {} },
+            content: { querySelector: () => kind === 'theme' ? { parentElement: { querySelector: () => ({ textContent: `"${name}"` }) } } : null },
+            async completeAffirmative() { confirmed++; },
+            confirmations: () => confirmed,
+        };
+    }
+    return { ctx, select, popup, cssInput, appearance: () => appearance };
+}
+
+test('native deletion waits for completion, synchronizes selection and preserves unsaved CSS', async () => {
+    let finish;
+    let captured;
+    const harness = deleteRuntime(async (ctx, select) => {
+        captured = ctx.power_user.theme;
+        const confirmation = harness.popup(captured);
+        ctx.eventSource.emit('popup', confirmation);
+        assert.equal(confirmation.confirmations(), 1);
+        await new Promise(resolve => { finish = resolve; });
+        select.options = select.options.filter(o => o.value !== captured);
+        ctx.power_user.theme = 'C'; ctx.power_user.custom_css = '.native fallback {}';
+    });
+    const { ctx, select } = harness;
+    vm.runInContext('reservedNames.add("B")', ctx);
+    const pending = ctx.nativeDelete('B');
+    assert.equal(captured, 'B');
+    assert.equal(ctx.power_user.theme, 'A');
+    assert.equal(select.options.length, 3);
+    finish(); await pending;
+    assert.deepEqual(select.options.map(o => o.value), ['A', 'C']);
+    assert.equal(ctx.power_user.theme, 'A');
+    assert.equal(ctx.power_user.custom_css, '.unsaved {}');
+    assert.equal(harness.appearance(), '.unsaved {}');
+    assert.equal(select.value, 'A');
+    assert.equal(ctx.power_user.unrelated.keep, true);
+    assert.equal(ctx.eventSource.listenerCount('popup'), 0);
+    assert.equal(vm.runInContext('reservedNames.has("B")', ctx), false);
+    assert.equal(vm.runInContext('dirty', ctx), false);
+});
+
+test('batch approval only confirms one matching native deletion popup and ignores unrelated dialogs', async () => {
+    const harness = deleteRuntime(async (ctx, select) => {
+        const unrelated = [harness.popup('B', 'import'), harness.popup('C'), harness.popup('B', 'theme', 2)];
+        unrelated.forEach(p => ctx.eventSource.emit('popup', p));
+        unrelated.forEach(p => assert.equal(p.confirmations(), 0));
+        const first = harness.popup('B'); const second = harness.popup('B');
+        ctx.eventSource.emit('popup', first); ctx.eventSource.emit('popup', second);
+        assert.equal(first.confirmations(), 1); assert.equal(second.confirmations(), 0);
+        select.options = select.options.filter(o => o.value !== 'B');
+    });
+    await harness.ctx.nativeDelete('B');
+    const later = harness.popup('B'); harness.ctx.eventSource.emit('popup', later);
+    assert.equal(later.confirmations(), 0);
+});
+
+test('failed or cancelled native deletion keeps target and always releases temporary listener', async () => {
+    for (const throws of [false, true]) {
+        const { ctx, select } = deleteRuntime(async () => { if (throws) throw new Error('network failed'); });
+        await assert.rejects(ctx.nativeDelete('B'), throws ? /network failed/ : /취소되었거나 실패/);
+        assert.deepEqual(select.options.map(o => o.value), ['A', 'B', 'C']);
+        assert.equal(ctx.power_user.theme, 'A');
+        assert.equal(ctx.eventSource.listenerCount('popup'), 0);
+        assert.equal(vm.runInContext('dirty', ctx), false);
+    }
+});
+
+test('native deletion preflight protects current/last/missing themes and unavailable host integration', async () => {
+    let calls = 0;
+    const { ctx, select } = deleteRuntime(() => { calls++; });
+    await assert.rejects(ctx.nativeDelete('A'), /남길 테마/);
+    await assert.rejects(ctx.nativeDelete('missing'), /기본 목록/);
+    select.options = [{ value: 'B' }];
+    await assert.rejects(ctx.nativeDelete('B'), /남길 테마/);
+    delete ctx.event_types.POPUP_OPENED;
+    await assert.rejects(ctx.nativeDelete('B'), /연결하지 못/);
+    assert.equal(calls, 0);
+});
+
+test('missing async native delete handler rejects and restores the active name', async () => {
+    const { ctx } = deleteRuntime(() => undefined);
+    await assert.rejects(ctx.nativeDelete('B'), /완료를 확인하지/);
+    assert.equal(ctx.power_user.theme, 'A');
+    assert.equal(ctx.eventSource.listenerCount('popup'), 0);
+});
+
+test('partial batch deletion continues after failure and successful names are immediately reusable', async () => {
+    const { runBatch, uniqueName, storageKey } = await import('../core.js');
+    const { ctx, select } = deleteRuntime(async (ctx, select) => {
+        const name = ctx.power_user.theme;
+        if (name !== 'B') select.options = select.options.filter(o => o.value !== name);
+    });
+    const results = await runBatch(['B', 'C'], name => ctx.nativeDelete(name));
+    assert.deepEqual(results.map(r => r.ok), [false, true]);
+    const occupied = new Set(select.options.map(o => storageKey(o.value)));
+    assert.equal(uniqueName('C', occupied), 'C');
+    assert.equal(ctx.power_user.theme, 'A');
+});
+
+test('theme snapshot restores live colors and controls without changing unrelated settings', () => {
+    const events = [];
+    const elements = {
+        'main-text-color-picker': { setAttribute: (key, value) => events.push(['color', key, value]), dispatchEvent: e => events.push(['color-event', e.detail.rgba]) },
+        customCSS: { type: 'textarea' }, font_scale: { type: 'range' },
+        waifuMode: { type: 'checkbox' }, enableZenSliders: { type: 'checkbox' }, media_display: { type: 'select-one' },
+    };
+    const ctx = runtime({
+        power_user: { theme: 'A', custom_css: 'fallback', main_text_color: '#000', font_scale: 1, waifuMode: false, enableZenSliders: false, media_display: 'gallery', unrelated: 42 },
+        document: { getElementById: id => elements[id] },
+        CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
+        $: node => ({ val: v => { node.value = v; }, prop: (k,v) => { node[k] = v; }, triggerHandler: (type, data) => events.push(['control', type, data.forced]) }),
+    });
+    ctx.restoreThemeSnapshot({ name: 'A', custom_css: '.unsaved{}', main_text_color: '#abc', font_scale: 1.3, waifuMode: true, enableZenSliders: 'false', media_display: 'list' });
+    assert.equal(ctx.power_user.theme, 'A');
+    assert.equal(ctx.power_user.unrelated, 42);
+    assert.equal(ctx.power_user.enableZenSliders, 'false');
+    assert.equal(elements.customCSS.value, '.unsaved{}');
+    assert.equal(elements.font_scale.value, 1.3);
+    assert.equal(elements.waifuMode.checked, true);
+    assert.equal(elements.media_display.value, 'list');
+    assert.deepEqual(events.filter(e => e[0] === 'color-event'), [['color-event', '#abc']]);
+    assert.equal(events.filter(e => e[0] === 'control').length, 3);
+});
+
+// Exercise the production batch coordinator with an approved target list.
+function deletionCoordinator() {
+    const start = source.indexOf('    async function deleteSelected() {');
+    const end = source.indexOf('\n    }', start) + 6;
+    const order = [];
+    const data = [{ name: 'A' }, { name: 'B' }, { name: 'C' }];
+    const ctx = runtime({
+        themes: data, selected: new Set(['A', 'B']), status: {},
+        document: { getElementById: () => ({ options: data.map(t => ({ value: t.name })) }) },
+    });
+    vm.runInContext(source.slice(start, end), ctx);
+    ctx.el = () => ({ append() {} });
+    ctx.confirm = async () => true;
+    ctx.load = async () => {};
+    ctx.downloadBundle = targets => order.push(['backup', ...targets.map(t => t.name)]);
+    ctx.nativeApply = name => { order.push(['apply', name]); ctx.power_user.theme = name; };
+    ctx.flushSettings = async () => { order.push(['save']); };
+    ctx.nativeDelete = async name => { order.push(['delete', name]); };
+    ctx.showReport = () => {};
+    return { ctx, order };
+}
+
+test('deleting the active theme applies and saves a retained theme once before the approved batch', async () => {
+    const { runBatch } = await import('../core.js');
+    const { ctx, order } = deletionCoordinator(); ctx.runBatch = runBatch;
+    await ctx.deleteSelected();
+    assert.deepEqual(order, [['backup', 'A', 'B'], ['apply', 'C'], ['save'], ['delete', 'A'], ['delete', 'B']]);
+    assert.equal(ctx.power_user.theme, 'C');
+    assert.equal(ctx.selected.size, 0);
+});
+
+test('cancelled batch or failed fallback save never invokes native deletion', async () => {
+    const { runBatch } = await import('../core.js');
+    let { ctx, order } = deletionCoordinator(); ctx.runBatch = runBatch;
+    ctx.confirm = async () => false;
+    await ctx.deleteSelected(); assert.deepEqual(order, []);
+    ({ ctx, order } = deletionCoordinator()); ctx.runBatch = runBatch;
+    ctx.flushSettings = async () => { throw new Error('settings failed'); };
+    await assert.rejects(ctx.deleteSelected(), /settings failed/);
+    assert.equal(order.some(item => item[0] === 'delete'), false);
+});
