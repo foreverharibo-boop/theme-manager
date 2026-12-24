@@ -1,13 +1,25 @@
-# v1.0.2 검증 기록
+# v1.0.3 검증 기록
 
 검증 날짜: 2026-12-24 (Asia/Seoul)
 
 ## 통과한 검사
 
 - `node --check index.js`, `node --check core.js`
-- `npm test`: 자동 테스트 23개 통과
+- `npm test`: 자동 테스트 26개 통과
 - manifest/package/README 버전 일치 및 GitHub 업로드 파일 확인
 - v1.0.0 ZIP은 별도로 검증한 초기 배포본이며, 후속 버전은 GitHub 업데이트로 배포
+
+## v1.0.3 부가 옵션 보정 및 모듈 갱신
+
+원본 테마 JSON은 제공되지 않아 특정 파일 값이나 사용자 기기의 캐시 상태를 확정하지 않습니다. 알려지지 않은 슬라이더 모드 옵션값으로도 불러오기를 계속할 수 있게 바꾸고, 코드 캐시 재사용 가능성도 함께 처리했습니다.
+
+- `enableZenSliders`/`enableLabMode`만 제한적으로 보정하며 다른 필드의 검사는 유지
+- 유효한 현재 값 유지, 현재 값까지 무효면 false 기본값 사용
+- 보정 안내는 작업 결과로 전달하고 저장 JSON에는 진단용 메타데이터를 추가하지 않음
+- CSS·색상 및 원본 입력 객체의 불변성 검사
+- 유효한 true/false 값에는 보정 안내가 나오지 않음
+- manifest의 실행 URL 및 core.js import URL에 같은 릴리스 버전 적용
+- 공식 확장 로더가 manifest의 js 경로를 script.src URL로 사용하는 구조 확인
 
 ## v1.0.2 불러오기 호환성
 

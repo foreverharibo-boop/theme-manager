@@ -59,6 +59,7 @@ const themeTypes = new Map([
     ].map(key => [key, 'string']),
 ]);
 const INVALID_SETTING = Symbol('invalid theme setting');
+const optionalUiFlags = new Set(['enableZenSliders', 'enableLabMode']);
 
 function normalizeSetting(value, expected) {
     if (value === null || value === undefined) return undefined;
@@ -84,7 +85,7 @@ function normalizeSetting(value, expected) {
 }
 
 /** Only theme fields exported by the installed ST version are imported. */
-export function validateTheme(value, defaults, fallbackName) {
+export function validateTheme(value, defaults, fallbackName, onWarning = () => {}) {
     if (!isObject(value)) throw new Error('테마가 JSON 객체가 아니에요.');
     const keys = Object.keys(defaults).filter(key => key !== 'name' && !blockedKeys.has(key));
     if (!keys.some(key => Object.hasOwn(value, key))) throw new Error('실리태번 테마 설정을 찾지 못했어요.');
@@ -101,6 +102,16 @@ export function validateTheme(value, defaults, fallbackName) {
         if (v === undefined) continue;
         if (v === INVALID_SETTING) {
             if (!supplied) continue;
+            // UI slider modes are optional metadata. A legacy value must not block
+            // the colors/CSS. Keep a valid current flag, otherwise use ST's false default.
+            if (optionalUiFlags.has(key)) {
+                const current = normalizeSetting(defaults[key], 'boolean');
+                const keepCurrent = typeof current === 'boolean';
+                result[key] = keepCurrent ? current : false;
+                const label = result[key] ? '켜짐' : '꺼짐';
+                onWarning(`${key}: 호환되지 않는 부가 옵션을 ${keepCurrent ? '현재 설정' : '기본값'}(${label})으로 보정했어요.`);
+                continue;
+            }
             throw new Error(`${key}: 설정값 형식이 올바르지 않아요.`);
         }
         if (key === 'font_scale' && (v <= 0 || v > 10)) throw new Error('글자 크기 값이 범위를 벗어났어요.');

@@ -2,7 +2,7 @@ import { getRequestHeaders, saveSettings, eventSource, event_types, settingsRead
 import { power_user, getThemeObject } from '../../../power-user.js';
 import { getContext } from '../../../extensions.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from '../../../popup.js';
-import { MAX_FILE_BYTES, MAX_BATCH, nameKey, storageKey, uniqueName, validateTheme, parseThemeFile, makeBundle, runBatch } from './core.js';
+import { MAX_FILE_BYTES, MAX_BATCH, nameKey, storageKey, uniqueName, validateTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.3';
 
 const REOPEN_KEY = 'theme-manager:reopen:v1';
 let opened = false;
@@ -253,13 +253,14 @@ async function openManager(initialQuery = '') {
                 const values = parseThemeFile(await file.text(), file.name);
                 for (const [index, value] of values.entries()) {
                     try {
-                        const theme = validateTheme(value, defaults, file.name.replace(/\.json$/i, ''));
+                        const warnings = [];
+                        const theme = validateTheme(value, defaults, file.name.replace(/\.json$/i, ''), warning => warnings.push(warning));
                         if (duplicate.value === 'skip' && occupied.has(storageKey(theme.name))) {
                             skipped++; rows.push(`건너뜀 · ${file.name}: ${theme.name} (같은 이름)`); continue;
                         }
                         const previous = theme.name;
                         theme.name = uniqueName(theme.name, occupied);
-                        candidates.push({ theme, source: file.name, renamed: previous !== theme.name });
+                        candidates.push({ theme, source: file.name, renamed: previous !== theme.name, warnings });
                     } catch (error) { invalid++; rows.push(`실패 · ${file.name} [${index + 1}]: ${error.message}`); }
                 }
             } catch (error) { invalid++; rows.push(`실패 · ${file.name}: ${error.message}`); }
@@ -276,12 +277,16 @@ async function openManager(initialQuery = '') {
             pendingNames.add(item.theme.name);
             await post('/api/themes/save', item.theme);
         }, (done, total) => { status.textContent = `테마 저장 중… ${done} / ${total}`; });
-        results.forEach(result => rows.push(`${result.ok ? '저장' : '실패'} · ${result.item.source} → ${result.item.theme.name}${result.ok ? (result.item.renamed ? ' (이름 중복으로 번호 추가)' : '') : `: ${result.error}`}`));
+        results.forEach(result => {
+            rows.push(`${result.ok ? '저장' : '실패'} · ${result.item.source} → ${result.item.theme.name}${result.ok ? (result.item.renamed ? ' (이름 중복으로 번호 추가)' : '') : `: ${result.error}`}`);
+            if (result.ok) result.item.warnings.forEach(warning => rows.push(`옵션 보정 · ${result.item.theme.name}: ${warning}`));
+        });
         let verifyMessage = '';
         try { await load(); }
         catch { verifyMessage = ' 목록을 다시 읽지 못했어요. 연결을 확인하고 목록 갱신을 눌러 주세요.'; }
         const failed = results.filter(r => !r.ok).length + invalid;
-        showReport(`저장 ${results.filter(r => r.ok).length}개 · 건너뜀 ${skipped}개 · 실패 ${failed}개.${verifyMessage}`, rows);
+        const corrected = results.filter(r => r.ok && r.item.warnings.length).length;
+        showReport(`저장 ${results.filter(r => r.ok).length}개 · 건너뜀 ${skipped}개 · 실패 ${failed}개.${corrected ? ` 부가 옵션 보정 ${corrected}개.` : ''}${verifyMessage}`, rows);
     }
 
     async function deleteSelected() {

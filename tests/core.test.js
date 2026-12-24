@@ -115,10 +115,10 @@ test('known number fields accept finite decimal strings even with string live va
     }
 });
 
-test('objects, arrays and ambiguous flags remain rejected in theme options', () => {
-    const schema = { ...defaults, enableZenSliders: false };
+test('objects, arrays and ambiguous flags remain rejected for non-optional theme options', () => {
+    const schema = { ...defaults, noShadows: false };
     for (const value of [[], {}, 2, -1, 'disabled?', '']) {
-        assert.throws(() => validateTheme({ enableZenSliders: value }, schema), /enableZenSliders/);
+        assert.throws(() => validateTheme({ noShadows: value }, schema), /noShadows/);
     }
 });
 
@@ -142,4 +142,39 @@ test('legacy fixtures pass through file and bundle parsing before batch saves', 
     assert.deepEqual(results.map(r => r.ok), [true, true]);
     assert.deepEqual(saved.map(t => t.enableZenSliders), [false, false]);
     assert.deepEqual(saved.map(t => t.custom_css), fixtures.map(t => t.custom_css));
+});
+
+test('unrecognized slider flags keep current flags and report correction without changing CSS', () => {
+    const schema = { ...defaults, enableZenSliders: false, enableLabMode: true };
+    for (const oldValue of ['', 'undefined', 'disabled?', 2, -1, {}, []]) {
+        const warnings = [];
+        const input = { name: 'Legacy', enableZenSliders: oldValue, enableLabMode: oldValue, custom_css: '.a { color: blue; }', main_text_color: '#abcdef' };
+        const original = structuredClone(input);
+        const result = validateTheme(input, schema, '', warning => warnings.push(warning));
+        assert.equal(result.enableZenSliders, false);
+        assert.equal(result.enableLabMode, true);
+        assert.equal(result.custom_css, input.custom_css);
+        assert.equal(result.main_text_color, input.main_text_color);
+        assert.equal(warnings.length, 2);
+        assert.match(warnings[0], /enableZenSliders.*현재 설정/);
+        assert.deepEqual(input, original);
+    }
+});
+
+test('bad current slider modes use false defaults and never propagate non-boolean values', () => {
+    const schema = { ...defaults, enableZenSliders: {}, enableLabMode: undefined };
+    const warnings = [];
+    const result = validateTheme({ enableZenSliders: 'legacy', enableLabMode: [] }, schema, '', warning => warnings.push(warning));
+    assert.equal(result.enableZenSliders, false);
+    assert.equal(result.enableLabMode, false);
+    assert.ok(warnings.every(text => text.includes('기본값(꺼짐)')));
+    assert.equal(Object.hasOwn(result, 'warnings'), false);
+});
+
+test('supported slider values keep their requested meanings without correction notices', () => {
+    const warnings = [];
+    const result = validateTheme({ enableZenSliders: 'true', enableLabMode: 'false' }, { ...defaults, enableZenSliders: false, enableLabMode: true }, '', warning => warnings.push(warning));
+    assert.equal(result.enableZenSliders, true);
+    assert.equal(result.enableLabMode, false);
+    assert.equal(warnings.length, 0);
 });
