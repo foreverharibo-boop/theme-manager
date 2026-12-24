@@ -1,14 +1,15 @@
-import { getRequestHeaders, saveSettings, eventSource, event_types, settingsReady } from '../../../../script.js';
+import { getRequestHeaders, saveSettings, saveSettingsDebounced, eventSource, event_types, settingsReady } from '../../../../script.js';
 import { power_user, getThemeObject } from '../../../power-user.js';
 import { getContext } from '../../../extensions.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from '../../../popup.js';
-import { nameKey, storageKey, uniqueName, prepareTheme, needsImportConfirmation, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.4';
+import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.5';
 
 const REOPEN_KEY = 'theme-manager:reopen:v1';
 let opened = false;
 let dirty = false;
 let refreshView = null;
-const pendingNames = new Set();
+// Native deletion/save failures can leave names in ST's private registry until reload.
+const reservedNames = new Set();
 
 function el(tag, className = '', text = '') {
     const node = document.createElement(tag);
@@ -58,6 +59,46 @@ function nativeApply(name) {
     // Use ST's real theme handler: all theme controls and custom CSS stay in sync.
     $(select).val(name).trigger('change');
     if (power_user.theme !== name) throw new Error('테마 적용을 확인하지 못했어요.');
+}
+
+/** Use ST's existing async file handler so its private registry is updated too. */
+async function nativeImport(theme) {
+    const input = document.getElementById('ui_preset_import_file');
+    const select = document.getElementById('themes');
+    if (!input || !select || typeof DataTransfer !== 'function') {
+        throw new Error('실리 기본 테마 가져오기를 연결하지 못했어요. 실리 버전을 확인해 주세요.');
+    }
+    if (Array.from(select.options).some(option => option.value === theme.name)) {
+        throw new Error('같은 이름의 테마가 이미 있어요. 목록을 다시 읽어 주세요.');
+    }
+    const previousTheme = power_user.theme;
+    const previousSelection = select.value;
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([JSON.stringify(theme)], `${theme.name}.json`, { type: 'application/json' }));
+    try {
+        input.files = transfer.files;
+        // triggerHandler returns the native async handler's promise; dispatchEvent does not.
+        const completion = $(input).triggerHandler('change');
+        if (!completion || typeof completion.then !== 'function') {
+            throw new Error('실리 기본 가져오기의 완료를 확인하지 못했어요. 목록을 확인해 주세요.');
+        }
+        await completion;
+        // ST catches import errors itself. Only a newly added option confirms completion.
+        if (!Array.from(select.options).some(option => option.value === theme.name)) {
+            throw new Error('실리 기본 가져오기가 취소되었거나 실패했어요. 실리의 오류 안내를 확인해 주세요.');
+        }
+    } catch (error) {
+        reservedNames.add(theme.name);
+        dirty = true;
+        throw error;
+    } finally {
+        input.value = '';
+        // Native saveTheme changes the selected name without applying the theme.
+        // Preserve the current appearance, including unsaved custom CSS/settings.
+        power_user.theme = previousTheme;
+        select.value = previousSelection;
+        saveSettingsDebounced();
+    }
 }
 
 async function flushSettings() {
@@ -148,7 +189,7 @@ async function openManager(initialQuery = '') {
     const reportTitle = el('summary', '', '작업 결과 자세히');
     const reportList = el('ul'); report.append(reportTitle, reportList);
     const reloadBox = el('div', 'tm-reload');
-    const reloadText = el('span', '', '변경 사항은 저장됐어요. 기본 테마 목록까지 반영하려면 한 번 갱신해 주세요.');
+    const reloadText = el('span', '', '삭제하거나 불러오기에 실패한 이름의 내부 기록은 새로고침으로 정리할 수 있어요.');
     const reloadButton = button('저장 후 목록 갱신', () => void task(() => reloadManager(search.value)), 'tm-primary');
     reloadBox.append(reloadText, reloadButton);
     const footer = el('div', 'tm-footer');
@@ -190,18 +231,12 @@ async function openManager(initialQuery = '') {
             }
             const info = el('span', 'tm-theme-info');
             info.append(el('span', 'tm-theme-name', theme.name));
-            const meta = theme.name === power_user.theme ? '사용 중' : pendingNames.has(theme.name) ? '갱신 후 적용' : '';
+            const meta = theme.name === power_user.theme ? '사용 중' : '';
             if (meta) info.append(el('span', 'tm-theme-meta', meta));
             label.append(checkbox, palette, info);
             const apply = button('적용', () => void task(async () => {
-                if (pendingNames.has(theme.name)) {
-                    const message = el('div');
-                    message.append(el('p', '', `${theme.name} 테마를 적용하려면 새로고침이 한 번 필요해요.`));
-                    if (await confirm(message, '갱신하고 적용')) await reloadManager(search.value, theme.name);
-                } else {
-                    nativeApply(theme.name);
-                    status.textContent = `${theme.name} 테마를 적용했어요.`;
-                }
+                nativeApply(theme.name);
+                status.textContent = `${theme.name} 테마를 적용했어요.`;
             }));
             apply.setAttribute('aria-label', `${theme.name} 적용`);
             row.append(label, apply); list.append(row);
@@ -240,7 +275,7 @@ async function openManager(initialQuery = '') {
     async function importFiles(files) {
         if (!files.length) return;
         await load();
-        const occupied = new Set(themes.map(theme => storageKey(theme.name)));
+        const occupied = new Set([...themes.map(theme => theme.name), ...reservedNames].map(storageKey));
         const defaults = getThemeObject('');
         const candidates = [];
         const rows = [];
@@ -257,22 +292,14 @@ async function openManager(initialQuery = '') {
                         }
                         const previous = theme.name;
                         theme.name = uniqueName(theme.name, occupied);
-                        candidates.push({ theme, source: file.name, renamed: previous !== theme.name, requiresConfirmation: needsImportConfirmation(value) });
+                        // Keep raw fields for ST to process, including its own @import confirmation.
+                        candidates.push({ theme: { ...value, name: theme.name }, source: file.name, renamed: previous !== theme.name });
                     } catch (error) { invalid++; rows.push(`실패 · ${file.name} [${index + 1}]: ${error.message}`); }
                 }
             } catch (error) { invalid++; rows.push(`실패 · ${file.name}: ${error.message}`); }
         }
-        const external = candidates.filter(item => item.requiresConfirmation);
-        if (external.length) {
-            const message = el('div');
-            message.append(el('p', '', `${external.length}개 테마의 CSS에 외부 글꼴·이미지 등을 불러올 수 있는 코드가 있어요. 적용할 때 외부 주소에 연결될 수 있어요.`), el('p', '', '출처를 신뢰하는 파일이면 계속 불러와 주세요.'));
-            if (!await confirm(message, '불러오기')) { status.textContent = '불러오기를 취소했어요.'; return; }
-        }
-        const results = await runBatch(candidates, async item => {
-            dirty = true;
-            pendingNames.add(item.theme.name);
-            await post('/api/themes/save', item.theme);
-        }, (done, total) => { status.textContent = `테마 저장 중… ${done} / ${total}`; });
+        const results = await runBatch(candidates, item => nativeImport(item.theme),
+            (done, total) => { status.textContent = `테마 불러오는 중… ${done} / ${total}`; });
         results.forEach(result => {
             rows.push(`${result.ok ? '저장' : '실패'} · ${result.item.source} → ${result.item.theme.name}${result.ok ? (result.item.renamed ? ' (이름 중복으로 번호 추가)' : '') : `: ${result.error}`}`);
         });
@@ -291,7 +318,8 @@ async function openManager(initialQuery = '') {
         const remaining = themes.filter(theme => !names.includes(theme.name));
         if (!remaining.length) throw new Error('테마는 최소 1개를 남겨 주세요. 전체 선택에서 남길 테마를 해제하면 돼요.');
         const deletesCurrent = targets.some(t => t.name === power_user.theme);
-        const fallback = remaining.find(t => !pendingNames.has(t.name));
+        const nativeNames = new Set(Array.from(document.getElementById('themes')?.options || [], option => option.value));
+        const fallback = remaining.find(t => nativeNames.has(t.name));
         if (deletesCurrent && !fallback) throw new Error('남길 테마를 적용할 수 있도록 목록을 먼저 갱신해 주세요.');
         const message = el('div', 'tm-confirm');
         message.append(el('h3', '', `${targets.length}개 테마를 삭제할까요?`));
@@ -313,6 +341,7 @@ async function openManager(initialQuery = '') {
         const results = await runBatch(targets, async theme => {
             dirty = true;
             await post('/api/themes/delete', { name: theme.name });
+            reservedNames.add(theme.name);
             selected.delete(theme.name);
             // Remove stale options immediately; ST's private registry updates on reload.
             const select = document.getElementById('themes');
