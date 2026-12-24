@@ -2,7 +2,7 @@ import { getRequestHeaders, saveSettings, saveSettingsDebounced, eventSource, ev
 import { power_user, getThemeObject } from '../../../power-user.js';
 import { getContext } from '../../../extensions.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from '../../../popup.js';
-import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.7';
+import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.8';
 
 const REOPEN_KEY = 'theme-manager:reopen:v1';
 let opened = false;
@@ -12,6 +12,12 @@ let refreshView = null;
 let cachedThemes = null;
 let themeListRequest = null;
 let themeCacheRevision = 0;
+let refreshCachedView = null;
+let nativeThemeObserver = null;
+let observedThemeSelect = null;
+let observedThemeNames = '';
+let nativeSyncTimer = null;
+let managedThemeWrites = 0;
 // A failed native import may leave a name in ST's private registry.
 const reservedNames = new Set();
 
@@ -68,13 +74,62 @@ async function getThemeList(refresh = false) {
     const request = readThemes().then(themes => {
         const sorted = themes.sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
         // An older read must never repopulate the cache after a mutation/reset.
-        if (revision === themeCacheRevision) cachedThemes = sorted;
+        if (revision !== themeCacheRevision) return getThemeList();
+        cachedThemes = sorted;
+        refreshCachedView?.(sorted);
         return sorted;
     }).finally(() => {
         if (themeListRequest === request) themeListRequest = null;
     });
     themeListRequest = request;
     return request;
+}
+
+function nativeThemeSignature(select) {
+    return JSON.stringify(Array.from(select?.options || [], option => option.value).sort());
+}
+
+function watchNativeThemes() {
+    const select = document.getElementById('themes');
+    if (!select || typeof MutationObserver !== 'function' || observedThemeSelect === select) return;
+    nativeThemeObserver?.disconnect();
+    observedThemeSelect = select;
+    observedThemeNames = nativeThemeSignature(select);
+    nativeThemeObserver = new MutationObserver(() => {
+        const names = nativeThemeSignature(select);
+        if (names === observedThemeNames) return;
+        observedThemeNames = names;
+        // The manager already refreshes once after its entire import/delete batch.
+        if (managedThemeWrites) return;
+        invalidateThemeCache();
+        if (nativeSyncTimer !== null) clearTimeout(nativeSyncTimer);
+        nativeSyncTimer = setTimeout(async () => {
+            nativeSyncTimer = null;
+            if (managedThemeWrites) return;
+            try { await getThemeList(); }
+            catch (error) {
+                console.warn('[Theme Manager] Automatic list refresh failed', error);
+                refreshCachedView?.(null, error);
+            }
+        }, 150);
+    });
+    // Only successful native list mutations trigger reads. Selection/colour changes do not.
+    nativeThemeObserver.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['value'] });
+}
+
+function beginManagedThemeWrite() {
+    managedThemeWrites++;
+    if (nativeSyncTimer !== null) {
+        clearTimeout(nativeSyncTimer);
+        nativeSyncTimer = null;
+    }
+}
+
+function endManagedThemeWrite() {
+    // Consume any queued DOM records before releasing suppression of our own writes.
+    nativeThemeObserver?.takeRecords();
+    if (observedThemeSelect) observedThemeNames = nativeThemeSignature(observedThemeSelect);
+    managedThemeWrites--;
 }
 
 function nativeApply(name) {
@@ -101,6 +156,7 @@ async function nativeImport(theme) {
     const previousSelection = select.value;
     const transfer = new DataTransfer();
     transfer.items.add(new File([JSON.stringify(theme)], `${theme.name}.json`, { type: 'application/json' }));
+    beginManagedThemeWrite();
     try {
         invalidateThemeCache();
         input.files = transfer.files;
@@ -119,6 +175,7 @@ async function nativeImport(theme) {
         dirty = true;
         throw error;
     } finally {
+        endManagedThemeWrite();
         input.value = '';
         // Native saveTheme changes the selected name without applying the theme.
         // Preserve the current appearance, including unsaved custom CSS/settings.
@@ -205,6 +262,7 @@ async function nativeDelete(name) {
         void popup.completeAffirmative().catch(notifyError);
     };
     eventSource.on(event_types.POPUP_OPENED, onPopup);
+    beginManagedThemeWrite();
     try {
         // deleteTheme captures the name before its first await; no theme is applied here.
         invalidateThemeCache();
@@ -221,6 +279,7 @@ async function nativeDelete(name) {
         reservedNames.delete(name);
         dirty = reservedNames.size > 0;
     } finally {
+        endManagedThemeWrite();
         eventSource.removeListener(event_types.POPUP_OPENED, onPopup);
         power_user.theme = previousTheme;
         try { restoreThemeSnapshot(snapshot); }
@@ -339,6 +398,7 @@ async function openManager(initialQuery = '') {
     function render() {
         current.textContent = `현재 적용  ·  ${power_user.theme || '사용자 설정'}`;
         const visible = filtered();
+        const scrollTop = list.scrollTop;
         count.textContent = `${visible.length} / ${themes.length}개 · ${selected.size}개 선택`;
         selectAll.checked = visible.length > 0 && visible.every(t => selected.has(t.name));
         selectAll.indeterminate = !selectAll.checked && visible.some(t => selected.has(t.name));
@@ -366,6 +426,7 @@ async function openManager(initialQuery = '') {
             apply.setAttribute('aria-label', `${theme.name} 적용`);
             row.append(label, apply); list.append(row);
         }
+        list.scrollTop = scrollTop;
         reloadBox.hidden = !dirty;
         root.querySelectorAll('button, input, select').forEach(node => { node.disabled = busy; });
         importButton.disabled = busy || !loaded;
@@ -373,6 +434,19 @@ async function openManager(initialQuery = '') {
         deleteButton.disabled = exportButton.disabled = clearButton.disabled = busy || !selected.size;
         deleteButton.textContent = selected.size ? `선택 삭제 (${selected.size})` : '선택 삭제';
         root.setAttribute('aria-busy', String(busy));
+    }
+
+    function adoptThemes(next, error = null) {
+        if (busy) return;
+        if (error) {
+            status.textContent = '목록 자동 갱신에 실패했어요. 연결을 확인하고 목록 다시 읽기를 눌러 주세요.';
+            return;
+        }
+        themes = next;
+        selected = new Set([...selected].filter(name => themes.some(theme => theme.name === name)));
+        loaded = true;
+        if (report.hidden) status.textContent = `${themes.length}개의 테마가 있어요.`;
+        render();
     }
 
     async function load(refresh = true) {
@@ -387,7 +461,11 @@ async function openManager(initialQuery = '') {
         busy = true; render();
         try { await action(); }
         catch (error) { status.textContent = error.message || String(error); notifyError(error); }
-        finally { busy = false; render(); }
+        finally {
+            busy = false;
+            if (cachedThemes !== null && cachedThemes !== themes) adoptThemes(cachedThemes);
+            else render();
+        }
     }
 
     function showReport(summary, rows) {
@@ -452,10 +530,10 @@ async function openManager(initialQuery = '') {
         targets.forEach(theme => nameList.append(el('li', '', theme.name)));
         message.append(nameList);
         if (deletesCurrent) message.append(el('p', '', `현재 테마도 포함되어 있어요. 먼저 ${fallback.name} 테마로 변경해요.`));
-        const backupLabel = el('label', 'tm-check-label');
+        const backupLabel = el('label', 'tm-check-label tm-backup-option');
         const backup = el('input'); backup.type = 'checkbox'; backup.checked = true;
         backupLabel.append(backup, el('span', '', '삭제 전에 백업 JSON 받기'));
-        message.append(backupLabel, el('p', '', '백업은 여러 파일 불러오기 버튼으로 복원할 수 있어요.'));
+        message.append(backupLabel, el('p', 'tm-backup-help', '백업은 여러 파일 불러오기 버튼으로 복원할 수 있어요.'));
         if (!await confirm(message, '선택한 테마 삭제')) { status.textContent = '삭제를 취소했어요.'; return; }
         if (backup.checked) downloadBundle(targets, 'deleted-themes');
         if (deletesCurrent) {
@@ -488,6 +566,7 @@ async function openManager(initialQuery = '') {
     const onNativeChange = () => render();
     $('#themes').on('change.themeManager', onNativeChange);
     refreshView = render;
+    refreshCachedView = adoptThemes;
     try {
         popup = new Popup(root, POPUP_TYPE.TEXT, '', {
             okButton: '닫기', wide: true, allowVerticalScrolling: false,
@@ -501,11 +580,12 @@ async function openManager(initialQuery = '') {
     } catch (error) { notifyError(error); }
     finally {
         $('#themes').off('change.themeManager', onNativeChange);
-        refreshView = null; opened = false;
+        refreshView = null; refreshCachedView = null; opened = false;
     }
 }
 
 function mount() {
+    watchNativeThemes();
     if (document.getElementById('tm-settings')) return;
     const settings = document.getElementById('extensions_settings');
     if (!settings) return;

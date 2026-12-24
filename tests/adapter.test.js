@@ -467,6 +467,7 @@ test('reopening the real manager immediately renders the cache without a loading
         querySelectorAll() { return this.children.flatMap(child => [child, ...child.querySelectorAll()]); }
     }
     let popup; let close; let reads = 0;
+    let serverThemes = [{ name: 'Pink', custom_css: 'body{color:pink}' }];
     const ctx = runtime({
         document: { createElement: tag => new Node(tag) },
         Option: class extends Node { constructor(label, value) { super('option'); this.value = value; } },
@@ -476,7 +477,7 @@ test('reopening the real manager immediately renders the cache without a loading
             show() { return new Promise(resolve => { close = resolve; }); }
         },
         $: () => ({ on() {}, off() {} }),
-        fetch: async () => { reads++; return { ok: true, json: async () => ({ themes: [{ name: 'Pink', custom_css: 'body{color:pink}' }] }) }; },
+        fetch: async () => { reads++; return { ok: true, json: async () => ({ themes: serverThemes }) }; },
     });
     const first = ctx.openManager();
     await new Promise(resolve => setImmediate(resolve));
@@ -490,5 +491,122 @@ test('reopening the real manager immediately renders the cache without a loading
     assert.equal(nodes.some(n => n.className === 'tm-palette'), false);
     assert.equal(nodes.find(n => n.className === 'tm-status').textContent.includes('불러오는 중'), false);
     assert.equal(popup.root.attrs['aria-busy'], 'false');
+    const checkbox = nodes.find(n => n.attrs['aria-label'] === 'Pink 선택');
+    checkbox.checked = true; checkbox.listeners.change();
+    const list = nodes.find(n => n.className === 'tm-list'); list.scrollTop = 80;
+    serverThemes = [{ name: 'Pink' }, { name: 'Added from native menu' }];
+    await ctx.getThemeList(true);
+    let updatedNodes = popup.root.querySelectorAll();
+    assert.equal(updatedNodes.some(n => n.textContent === 'Added from native menu'), true);
+    assert.equal(updatedNodes.find(n => n.attrs['aria-label'] === 'Pink 선택').checked, true);
+    assert.equal(list.scrollTop, 80);
+    serverThemes = [{ name: 'Added from native menu' }];
+    await ctx.getThemeList(true);
+    updatedNodes = popup.root.querySelectorAll();
+    assert.equal(updatedNodes.some(n => n.attrs['aria-label'] === 'Pink 선택'), false);
+    assert.match(updatedNodes.find(n => n.className === 'tm-count').textContent, /0개 선택/);
     close(); await second;
+});
+
+function nativeSyncRuntime() {
+    let select = { options: [{ value: 'A' }] };
+    let server = [{ name: 'A' }]; let reads = 0; let fail = false;
+    const observers = []; const timers = new Map(); const updates = [];
+    let timerId = 0;
+    const ctx = runtime({
+        document: { getElementById: () => select },
+        MutationObserver: class {
+            constructor(callback) { this.callback = callback; observers.push(this); }
+            observe(target, options) { this.target = target; this.options = options; }
+            disconnect() { this.disconnected = true; }
+            takeRecords() { return []; }
+        },
+        setTimeout: callback => { const id = ++timerId; timers.set(id, callback); return id; },
+        clearTimeout: id => timers.delete(id),
+        console: { ...console, warn() {} },
+        fetch: async () => { reads++; return { ok: !fail, status: fail ? 500 : 200, json: async () => ({ themes: server }) }; },
+    });
+    ctx.recordUpdate = (themes, error) => updates.push(error ? 'error' : Array.from(themes, t => t.name));
+    vm.runInContext('refreshCachedView = recordUpdate', ctx);
+    ctx.watchNativeThemes();
+    return {
+        ctx, observers, timers, updates, reads: () => reads,
+        mutate(names) { select.options = names.map(value => ({ value })); server = names.map(name => ({ name })); observers.at(-1).callback(); },
+        replaceSelect() { select = { options: [{ value: 'new select' }] }; },
+        fail(value) { fail = value; },
+        async flush() { for (const [id, callback] of [...timers]) { timers.delete(id); await callback(); } },
+    };
+}
+
+test('successful native add/delete automatically refresh the cache and notify the open manager', async () => {
+    const h = nativeSyncRuntime();
+    assert.equal(h.reads(), 0);
+    await h.ctx.getThemeList();
+    h.mutate(['A', 'Imported']);
+    assert.equal(h.timers.size, 1);
+    await h.flush();
+    assert.deepEqual(Array.from(await h.ctx.getThemeList(), t => t.name), ['A', 'Imported']);
+    assert.equal(h.reads(), 2);
+    assert.deepEqual(h.updates.at(-1), ['A', 'Imported']);
+    h.mutate(['Imported']); await h.flush();
+    assert.deepEqual(h.updates.at(-1), ['Imported']);
+    assert.equal(h.reads(), 3);
+    assert.equal(h.timers.size, 0);
+});
+
+test('selection changes, identical option rebuilds, and cancelled native operations cause no reads', async () => {
+    const h = nativeSyncRuntime();
+    await h.ctx.getThemeList();
+    h.mutate(['A']); h.observers[0].callback();
+    await h.flush();
+    assert.equal(h.reads(), 1);
+    assert.deepEqual(Array.from(h.observers[0].options.attributeFilter), ['value']);
+});
+
+test('rapid native mutations coalesce and opening before the timer shares the same fetch', async () => {
+    const h = nativeSyncRuntime();
+    await h.ctx.getThemeList();
+    h.mutate(['A', 'B']); h.mutate(['A', 'B', 'C']); h.mutate(['B', 'C']);
+    assert.equal(h.timers.size, 1);
+    await h.ctx.getThemeList();
+    await h.flush();
+    assert.equal(h.reads(), 2);
+    assert.deepEqual(h.updates.at(-1), ['B', 'C']);
+});
+
+test('manager batch mutations do not start per-file background reads or delayed duplicate reads', async () => {
+    const h = nativeSyncRuntime();
+    await h.ctx.getThemeList();
+    for (const names of [['A', 'B'], ['A', 'B', 'C']]) {
+        h.ctx.beginManagedThemeWrite();
+        h.ctx.invalidateThemeCache();
+        h.mutate(names);
+        h.ctx.endManagedThemeWrite();
+        h.observers[0].callback();
+    }
+    await h.flush();
+    assert.equal(h.reads(), 1);
+    await h.ctx.getThemeList();
+    assert.equal(h.reads(), 2);
+    assert.equal(h.timers.size, 0);
+});
+
+test('automatic refresh failures stay retryable without a polling loop', async () => {
+    const h = nativeSyncRuntime();
+    await h.ctx.getThemeList(); h.fail(true);
+    h.mutate(['A', 'B']); await h.flush();
+    assert.equal(h.updates.at(-1), 'error');
+    assert.equal(h.timers.size, 0);
+    h.fail(false);
+    assert.equal((await h.ctx.getThemeList()).length, 2);
+    assert.equal(h.reads(), 3);
+});
+
+test('native observer installation is idempotent and disconnects a replaced selector', () => {
+    const h = nativeSyncRuntime(); h.ctx.watchNativeThemes();
+    assert.equal(h.observers.length, 1);
+    h.replaceSelect(); h.ctx.watchNativeThemes();
+    assert.equal(h.observers.length, 2);
+    assert.equal(h.observers[0].disconnected, true);
+    assert.equal(h.reads(), 0);
 });

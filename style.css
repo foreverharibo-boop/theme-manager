@@ -150,6 +150,19 @@
 .tm-footer { padding-top: 2px; }
 .tm-footnote { color: var(--tm-muted); font-size: 10px; margin: 8px 0 0; }
 .tm-dialog .popup-controls { margin-top: 8px; }
+.tm-confirm .tm-backup-option {
+    gap: 9px;
+    margin-top: 18px;
+    margin-bottom: 12px;
+    padding: 6px 0;
+    line-height: 1.6;
+}
+.tm-confirm .tm-backup-help {
+    margin: 0 0 12px;
+    padding-left: 25px;
+    line-height: 1.65;
+    color: var(--tm-muted);
+}
 .tm-confirm ul { max-height: 30dvh; overflow: auto; text-align: left; overflow-wrap: anywhere; }
 #tm-settings { padding: 5px 0; }
 .tm-settings-details { padding: 6px 0; }
