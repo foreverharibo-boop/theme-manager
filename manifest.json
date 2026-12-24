@@ -1,0 +1,12 @@
+{
+  "display_name": "🎨 테마 매니저",
+  "loading_order": 50,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "담은",
+  "homePage": "https://github.com/foreverharibo-boop/theme-manager",
+  "version": "1.0.0",
+  "description": "테마 파일 여러 개 불러오기, 선택 삭제, 검색과 적용"
+}
