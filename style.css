@@ -1,5 +1,5 @@
 /* Resolve theme variables at each entry point, including the native settings button. */
-.tm-dialog, .tm-confirm, #tm-settings, #tm-shortcut {
+.tm-dialog, .tm-confirm, #tm-shortcut {
     --tm-bg: var(--SmartThemeBlurTintColor);
     --tm-text: var(--SmartThemeBodyColor);
     --tm-line: var(--SmartThemeBorderColor, currentColor);
@@ -164,10 +164,6 @@
     color: var(--tm-muted);
 }
 .tm-confirm ul { max-height: 30dvh; overflow: auto; text-align: left; overflow-wrap: anywhere; }
-#tm-settings { padding: 5px 0; }
-.tm-settings-details { padding: 6px 0; }
-.tm-settings-details summary { cursor: pointer; font-weight: 600; }
-.tm-settings-details p { font-size: .85em; opacity: .8; }
 /* An ID also wins over ST's generic .menu_button sizing in the native theme row. */
 #tm-shortcut {
     flex: 0 0 auto;

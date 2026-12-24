@@ -2,7 +2,7 @@ import { getRequestHeaders, saveSettings, saveSettingsDebounced, eventSource, ev
 import { power_user, getThemeObject } from '../../../power-user.js';
 import { getContext } from '../../../extensions.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup } from '../../../popup.js';
-import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.9';
+import { nameKey, storageKey, uniqueName, prepareTheme, parseThemeFile, makeBundle, runBatch } from './core.js?v=1.0.10';
 
 const REOPEN_KEY = 'theme-manager:reopen:v1';
 let opened = false;
@@ -585,17 +585,9 @@ async function openManager(initialQuery = '') {
 
 function mount() {
     watchNativeThemes();
-    if (document.getElementById('tm-settings')) return;
-    const settings = document.getElementById('extensions_settings');
-    if (!settings) return;
-    const wrapper = el('div'); wrapper.id = 'tm-settings';
-    const details = el('details', 'tm-settings-details');
-    details.append(el('summary', '', '🎨 테마 매니저'));
-    const open = button('테마 관리 열기', () => void openManager());
-    details.append(el('p', '', '여러 파일 불러오기 · 선택 삭제 · 테마 적용'), open);
-    wrapper.append(details); settings.append(wrapper);
+    document.getElementById('tm-settings')?.remove();
     const nativeSelect = document.getElementById('themes');
-    if (nativeSelect) {
+    if (nativeSelect && !document.getElementById('tm-shortcut')) {
         const shortcut = button('🎨 테마 관리', () => void openManager(), 'menu_button tm-shortcut');
         shortcut.id = 'tm-shortcut'; nativeSelect.insertAdjacentElement('afterend', shortcut);
     }
